@@ -184,7 +184,7 @@ module hart #(
 
            .i_jump(),
            .i_jumpaddr(),
-           // to dispatch
+           // to decode
            .o_pc(fetch_pc),
            .o_instr(fetch_instr),
            .o_nop(fetch_nop),
@@ -197,14 +197,14 @@ module hart #(
            );
     
     // *******************************
-    // DISPATCH
+    // DECODE
     // *******************************
     
     // TODO fill in unattached wires
-    dispatch #(
+    decode #(
                .BYPASS_EN(BYPASS_EN),
                )
-    dispatch (
+    decode (
               .i_clk(i_clk),
               .i_rst(i_rst),
         
@@ -286,4 +286,4 @@ module hart #(
               .o_frd()
               );
 
-endmodule
+endmodule // hart

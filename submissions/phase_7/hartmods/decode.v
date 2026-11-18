@@ -1,6 +1,6 @@
 `default_nettype none
 
-/* DISPATCH
+/* DECODE
  *
  * In-order decode stage plus the ID/EX pipeline register.
  *
@@ -19,7 +19,7 @@
  * suppressed with i_frd_wen low. The phase 6 legal/halt/trap write gate is
  * not repeated. Commit must still write while this stage is stalled.
  */
-module dispatch
+module decode
   #(
     parameter BYPASS_EN = 1
     )
@@ -354,4 +354,4 @@ module dispatch
         end
     end
 
-endmodule // dispatch
+endmodule // decode
