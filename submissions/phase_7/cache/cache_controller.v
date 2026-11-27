@@ -92,6 +92,7 @@ module cache_controller #(
     reg [31:0] miss_addr;
     reg [3:0] miss_mask;
     reg [31:0] miss_wdata;
+    reg miss_is_store;
     reg store_completed;
 
     wire hit;
@@ -203,10 +204,6 @@ module cache_controller #(
                         dirty[set_g][way_g] <= 1'b0;
                         lru_age[set_g][way_g] <= {WAY_WIDTH{1'b0}};
                     end else begin
-                        if ((state == IDLE) && i_wen && hit &&
-                            (i_addr_setind == SET_NUMBER) && (hit_way == WAY_NUMBER))
-                            dirty[set_g][way_g] <= 1'b1;
-
                         if ((state == IDLE) && (i_ren || i_wen) && hit &&
                             (i_addr_setind == SET_NUMBER)) begin
                             if (WAY_NUMBER == hit_way)
@@ -245,7 +242,9 @@ module cache_controller #(
     assign o_mem_wr_be = (state == WRITEBACK) ? {BLOCK_SIZE{1'b1}} :
                          (state == STORE_MISS) ? store_miss_be : {BLOCK_SIZE{1'b0}};
     assign o_refill = (state == WAIT_MEM) && i_mem_valid;
-    assign o_update = (state == IDLE) && i_wen && hit;
+    // A write miss is write-allocate: install the fetched line, then update
+    // the selected word while issuing the write-through transaction.
+    assign o_update = ((state == IDLE) && i_wen && hit) || (state == STORE_MISS);
     assign o_way = (state == IDLE) ? (hit ? hit_way : victim_way) : miss_way;
     assign o_store_mask = miss_mask;
     assign o_store_data = miss_wdata;
@@ -260,6 +259,7 @@ module cache_controller #(
             miss_addr <= 32'b0;
             miss_mask <= 4'b0;
             miss_wdata <= 32'b0;
+            miss_is_store <= 1'b0;
             miss_way <= {WAY_WIDTH{1'b0}};
             victim_tag <= {TAG_WIDTH{1'b0}};
             victim_dirty <= 1'b0;
@@ -274,21 +274,19 @@ module cache_controller #(
                         miss_addr <= {i_addr_tag, i_addr_setind, i_addr_offset};
                         miss_mask <= i_mask;
                         miss_wdata <= i_wdata;
-                        if (i_wen) begin
-                            state <= STORE_MISS;
-                        end else begin
-                            miss_way <= victim_way;
-                            victim_tag <= tag[i_addr_setind][victim_way];
-                            victim_dirty <= valid[i_addr_setind][victim_way] &&
-                                            dirty[i_addr_setind][victim_way];
-                            state <= (valid[i_addr_setind][victim_way] &&
-                                      dirty[i_addr_setind][victim_way]) ? WRITEBACK : READ_REQ;
-                        end
+                        miss_is_store <= i_wen;
+                        miss_way <= victim_way;
+                        victim_tag <= tag[i_addr_setind][victim_way];
+                        victim_dirty <= valid[i_addr_setind][victim_way] &&
+                                        dirty[i_addr_setind][victim_way];
+                        state <= (valid[i_addr_setind][victim_way] &&
+                                  dirty[i_addr_setind][victim_way]) ? WRITEBACK : READ_REQ;
                     end
                 end
                 WRITEBACK: state <= READ_REQ;
                 READ_REQ: state <= WAIT_MEM;
-                WAIT_MEM: if (i_mem_valid) state <= IDLE;
+                WAIT_MEM: if (i_mem_valid)
+                    state <= miss_is_store ? STORE_MISS : IDLE;
                 STORE_MISS: state <= STORE_DONE;
                 STORE_DONE: begin
                     store_completed <= 1'b1;

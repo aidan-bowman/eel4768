@@ -173,8 +173,8 @@ module cache
         ) data_storage (
                         .i_clk(i_clk),
                         .i_rst(i_rst),
-                        .i_mask(i_mask),
-                        .i_wdata(i_wdata),
+                        .i_mask(store_miss_write ? store_mask : i_mask),
+                        .i_wdata(store_miss_write ? store_data : i_wdata),
                         .o_rdata(data_rdata),
                         .i_addr_offset(data_offset),
                         .i_refill(refill),
