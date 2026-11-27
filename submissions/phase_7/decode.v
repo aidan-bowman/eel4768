@@ -30,6 +30,7 @@ module decode
      // CPU
      // hazard control
      input wire        i_stall, // high when hazardctrl needs us to stall
+     input wire        i_flush,
      output wire       o_stall, // output high when WE need to stall
 
      // from fetch
@@ -49,8 +50,8 @@ module decode
      output reg [31:0] o_instr,
      output reg        o_nop,
 
-     output reg [31:0] o_rs1_data,
-     output reg [31:0] o_rs2_data,
+     output wire [31:0] o_rs1_data,
+     output wire [31:0] o_rs2_data,
      output reg [4:0]  o_rs1,
      output reg [4:0]  o_rs2,
      output reg [31:0] o_imm,
@@ -87,9 +88,9 @@ module decode
      output reg        o_halt,
      output reg        o_trap,
 
-     output reg [31:0] o_frs1_data,
-     output reg [31:0] o_frs2_data,
-     output reg [31:0] o_frs3_data,
+     output wire [31:0] o_frs1_data,
+     output wire [31:0] o_frs2_data,
+     output wire [31:0] o_frs3_data,
 
      output reg [4:0]  o_frs1,
      output reg [4:0]  o_frs2,
@@ -218,19 +219,19 @@ module decode
                .i_clk(i_clk),
                .i_rst(i_rst),
 
-               .i_rs1_raddr(rs1),
+               .i_rs1_raddr(o_rs1),
                .o_rs1_rdata(rs1_data),
 
-               .i_rs2_raddr(rs2),
+               .i_rs2_raddr(o_rs2),
                .o_rs2_rdata(rs2_data),
 
-               .i_frs1_raddr(i_instr[19:15]),
+               .i_frs1_raddr(o_frs1),
                .o_frs1_rdata(frs1_data),
 
-               .i_frs2_raddr(i_instr[24:20]),
+               .i_frs2_raddr(o_frs2),
                .o_frs2_rdata(frs2_data),
 
-               .i_frs3_raddr(rs3),
+               .i_frs3_raddr(o_frs3),
                .o_frs3_rdata(frs3_data),
 
                .i_frd_wen(i_frd_wen),
@@ -241,6 +242,15 @@ module decode
                .i_rd_wdata(i_rd_wdata)
                );
 
+    // Keep operand values live for the instruction held in this stage. A
+    // producer can retire after decode captured its register addresses; live
+    // reads then observe the architectural writeback when the consumer issues.
+    assign o_rs1_data = rs1_data;
+    assign o_rs2_data = rs2_data;
+    assign o_frs1_data = frs1_data;
+    assign o_frs2_data = frs2_data;
+    assign o_frs3_data = frs3_data;
+
     assign o_stall = 1'b0;
 
     // =============================================================
@@ -248,12 +258,10 @@ module decode
     // =============================================================
 
     always @(posedge i_clk) begin
-        if (i_rst || (!i_stall && i_nop)) begin
+        if (i_rst || i_flush || (!i_stall && i_nop)) begin
             o_pc              <= 32'b0;
             o_instr           <= 32'b0;
             o_nop             <= 1'b1;
-            o_rs1_data        <= 32'b0;
-            o_rs2_data        <= 32'b0;
             o_rs1             <= 5'd0;
             o_rs2             <= 5'd0;
             o_imm             <= 32'b0;
@@ -283,9 +291,6 @@ module decode
             o_halt            <= 1'b0;
             o_trap            <= 1'b0;
 
-            o_frs1_data       <= 32'b0;
-            o_frs2_data       <= 32'b0;
-            o_frs3_data       <= 32'b0;
 
             o_frs1            <= 5'b0;
             o_frs2            <= 5'b0;
@@ -303,8 +308,6 @@ module decode
             o_pc              <= i_pc;
             o_instr           <= i_instr;
             o_nop             <= 1'b0;
-            o_rs1_data        <= rs1_data;
-            o_rs2_data        <= rs2_data;
             o_rs1             <= rs1;
             o_rs2             <= rs2;
             o_imm             <= imm;
@@ -334,9 +337,6 @@ module decode
             o_halt            <= halt;
             o_trap            <= !legal;
 
-            o_frs1_data       <= frs1_data;
-            o_frs2_data       <= frs2_data;
-            o_frs3_data       <= frs3_data;
 
             // Match the addresses the FP file was actually read with.
             o_frs1            <= frs1_en ? i_instr[19:15] : 5'd0;

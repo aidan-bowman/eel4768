@@ -77,7 +77,7 @@ module hart #(
     wire [31:0] rf_frd_wdata;
     // Decode reads architectural registers and captures the fetched instruction.
     decode #(.BYPASS_EN(BYPASS_EN)) decode_stage (
-        .i_clk(i_clk), .i_rst(i_rst), .i_stall(fetch_stall), .o_stall(),
+        .i_clk(i_clk), .i_rst(i_rst), .i_stall(fetch_stall), .i_flush(redirect), .o_stall(),
         .i_pc(fetch_pc), .i_instr(redirect ? 32'h00000013 : fetch_instr),
         .i_nop(fetch_nop | redirect), .i_rd_waddr(rf_wen ? rf_waddr : 5'b0), .i_rd_wdata(rf_wdata),
         .i_frd_wen(rf_frd_wen), .i_frd_waddr(rf_frd_waddr), .i_frd_wdata(rf_frd_wdata),
