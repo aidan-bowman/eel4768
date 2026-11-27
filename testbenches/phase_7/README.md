@@ -6,7 +6,8 @@ Run a module-level testbench with:
 testbenches/phase_7/run_unit.sh cdb
 ```
 
-Supported units are `cdb`, `cdb_arb`, `lsu`, `ooo_core`, `rat`, `rob`, and `rs`.
+Supported units are `cache_write_locality`, `cdb`, `cdb_arb`, `lsu`,
+`ooo_core`, `rat`, `rob`, and `rs`.
 
 Run a program with:
 

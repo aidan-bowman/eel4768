@@ -2,13 +2,13 @@
 set -euo pipefail
 
 if (( $# != 1 )); then
-    echo "Usage: $0 <cdb|cdb_arb|lsu|ooo_core|rat|rob|rs>" >&2
+    echo "Usage: $0 <cache_write_locality|cdb|cdb_arb|lsu|ooo_core|rat|rob|rs>" >&2
     exit 2
 fi
 
 name=$1
 case "$name" in
-    cdb|cdb_arb|lsu|ooo_core|rat|rob|rs) ;;
+    cache_write_locality|cdb|cdb_arb|lsu|ooo_core|rat|rob|rs) ;;
     *) echo "Unknown phase 7 unit: $name" >&2; exit 2 ;;
 esac
 
