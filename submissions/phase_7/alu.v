@@ -234,8 +234,10 @@ module alu (
                        (group_p[6] & group_p[5] & group_p[4] & group_g[3]) |
                        (group_p[6] & group_p[5] & group_p[4] & group_p[3] & group_g[2]) |
                        (group_p[6] & group_p[5] & group_p[4] & group_p[3] & group_p[2] & group_g[1]) |
-                       (group_p[6] & group_p[5] & group_p[4] & group_p[3] & group_p[2] & group_p[1] & group_g[0]) |
-                       (group_p[6] & group_p[5] & group_p[4] & group_p[3] & group_p[2] & group_p[1] & group_p[0] & cla_c[0]);
+                       (group_p[6] & group_p[5] & group_p[4] & group_p[3] &
+                        group_p[2] & group_p[1] & group_g[0]) |
+                       (group_p[6] & group_p[5] & group_p[4] & group_p[3] &
+                        group_p[2] & group_p[1] & group_p[0] & cla_c[0]);
 
     assign cla_c[32] = group_g[7] |
                        (group_p[7] & group_g[6]) |
@@ -245,7 +247,9 @@ module alu (
                        (group_p[7] & group_p[6] & group_p[5] & group_p[4] & group_p[3] & group_g[2]) |
                        (group_p[7] & group_p[6] & group_p[5] & group_p[4] & group_p[3] & group_p[2] & group_g[1]) |
                        (group_p[7] & group_p[6] & group_p[5] & group_p[4] & group_p[3] & group_p[2] & group_p[1] & group_g[0]) |
-                       (group_p[7] & group_p[6] & group_p[5] & group_p[4] & group_p[3] & group_p[2] & group_p[1] & group_p[0] & cla_c[0]);
+                       (group_p[7] & group_p[6] & group_p[5] & group_p[4] &
+                        group_p[3] & group_p[2] & group_p[1] & group_p[0] &
+                        cla_c[0]);
 
 
     // ------------------------------------------------------------

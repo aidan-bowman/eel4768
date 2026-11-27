@@ -15,6 +15,7 @@ module divider (
     output reg         o_busy,
     output reg         o_ready
 );
+    // Restoring-division state retained across the 32 iteration cycles.
     reg [5:0] count;
     reg [31:0] dividend_shift;
     reg [31:0] quotient;
@@ -24,6 +25,7 @@ module divider (
     reg quotient_negative;
     reg remainder_negative;
 
+    // Convert operands to magnitudes and form the next restoring step.
     wire a_negative = i_signed && i_a[31];
     wire b_negative = i_signed && i_b[31];
     wire [31:0] a_magnitude = a_negative ? (~i_a + 32'd1) : i_a;
@@ -38,6 +40,7 @@ module divider (
     wire [31:0] signed_remainder = remainder_negative ? (~remainder_next[31:0] + 32'd1) :
                                                         remainder_next[31:0];
 
+    // Handle special cases immediately; otherwise iterate until the quotient is ready.
     always @(posedge i_clk) begin
         if (i_rst) begin
             count <= 6'b0;

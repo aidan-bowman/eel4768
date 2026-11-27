@@ -12,6 +12,7 @@ module multiplier (
                    output wire        o_ready
                    );
 
+    // Shift-and-add state persists across the eight groups of multiplier bits.
     reg [63:0] multiplicand;
     reg [31:0] multiplier;
     reg [63:0] product;

@@ -265,8 +265,6 @@ module decoder (
 
     assign o_rs2 = (is_arr | is_store | is_branch)
       ? i_inst[24:20] :
-                  (is_store_fp)
-        ? i_inst[24:20] :
                   5'd0;
     
     imm imm (.i_inst      (i_inst),
