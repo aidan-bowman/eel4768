@@ -216,8 +216,11 @@ module ooo_core (
         issue_mem_addr[1:0] == 2'b01 ? {16'b0, issue_store_data[7:0], 8'b0} :
         issue_mem_addr[1:0] == 2'b10 ? {8'b0, issue_store_data[7:0], 16'b0} :
         {issue_store_data[7:0], 24'b0};
-    wire mem_misaligned = is_mem && ((i_memalign[0] && issue_mem_addr[0]) ||
-                            (i_memalign[1] && (issue_mem_addr[1] || issue_mem_addr[0])));
+    // The address is meaningful only after its base register has resolved.
+    // Do not turn a stale placeholder operand into an alignment trap.
+    wire mem_misaligned = is_mem && !issue_wait_a &&
+                         ((i_memalign[0] && issue_mem_addr[0]) ||
+                          (i_memalign[1] && (issue_mem_addr[1] || issue_mem_addr[0])));
     wire mem_operands_ready = !issue_wait_a && (!i_memwrite || (is_fp_store ? !issue_wait_fb : !issue_wait_b));
     wire lsu_full, lsu_load_valid, lsu_store_valid, lsu_misaligned;
     wire [2:0] lsu_load_tag, lsu_store_tag;
@@ -340,7 +343,7 @@ module ooo_core (
         .i_issue_c(32'b0), .i_issue_c_wait(1'b0), .i_issue_c_tag(3'b0),
         .i_issue_d(32'b0), .i_issue_d_wait(1'b0), .i_issue_d_tag(3'b0),
         .i_cdb_valid(cdb_rs_valid), .i_cdb_tag(cdb_rs_tag), .i_cdb_value(cdb_rs_value),
-        .i_rob_head(rob_head_tag), .i_dispatch(rs_ready && !pending_valid),
+        .i_rob_head(rob_head_tag), .i_dispatch(alu_dispatch),
         .o_ready(rs_ready), .o_tag(rs_tag), .o_op(rs_op), .o_pc(rs_pc), .o_inst(rs_inst),
         .o_a(rs_a), .o_b(rs_b), .o_c(), .o_d()
     );
@@ -416,14 +419,18 @@ module ooo_core (
     );
     wire [31:0] alu_op1 = rs_dec_op1pc ? rs_pc : rs_a;
     wire [31:0] alu_op2 = rs_dec_branch ? rs_b : (rs_dec_op2imm ? rs_dec_imm : rs_b);
+    // Keep an M-extension entry selected and its inputs stable until the
+    // iterative unit has produced a result. Dispatch and result capture happen
+    // together on the first ready cycle.
+    wire alu_dispatch = rs_ready && !pending_valid && !alu_busy;
     alu shared_alu (
         .i_clk(i_clk), .i_rst(i_rst), .i_opsel(rs_dec_opsel), .i_sub(rs_dec_sub),
-        .i_unsigned(rs_dec_unsigned), .i_arith(rs_dec_arith), .i_mext(rs_dec_mext), .i_advance(1'b1),
+        .i_unsigned(rs_dec_unsigned), .i_arith(rs_dec_arith), .i_mext(rs_dec_mext), .i_advance(alu_dispatch),
         .i_op1(alu_op1), .i_op2(alu_op2), .o_result(alu_result), .o_eq(alu_eq), .o_slt(alu_slt), .o_busy(alu_busy)
     );
     wire branch_cond = rs_dec_beq ? alu_eq : (rs_dec_bu ? alu_slt : alu_slt);
     wire branch_taken = rs_dec_branch && (branch_cond ^ rs_dec_binv);
-    assign o_redirect = rs_ready && !pending_valid && (rs_dec_jump || branch_taken);
+    assign o_redirect = alu_dispatch && (rs_dec_jump || branch_taken);
     assign o_redirect_pc = rs_dec_jump ? (rs_dec_pc_sel ? (rs_a + rs_dec_imm) : (rs_pc + rs_dec_imm)) : (rs_pc + rs_dec_imm);
 
     // Select one completion each cycle and broadcast its payload to consumers.
@@ -514,7 +521,7 @@ module ooo_core (
             fp0_fcsr_data <= 8'b0; fp1_fcsr_data <= 8'b0;
         end else begin
             if (pending_valid && cdb_int_grant) pending_valid <= 1'b0;
-            if (rs_ready && !pending_valid) begin
+            if (alu_dispatch) begin
                 pending_valid <= 1'b1;
                 pending_tag <= rs_tag;
                 pending_rd <= rs_dec_branch ? 5'b0 : rs_dec_rd;
