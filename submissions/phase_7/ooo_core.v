@@ -121,6 +121,7 @@ module ooo_core (
     wire qf1_valid, qf1_done, qf2_valid, qf2_done, qf3_valid, qf3_done;
     wire [31:0] qf1_value, qf2_value, qf3_value;
     wire rs_full, rs_ready;
+    wire alu_dispatch;
     wire [2:0] rs_tag, rs_op;
     wire [31:0] rs_pc, rs_inst, rs_a, rs_b;
     wire [31:0] rs_c, rs_d;
@@ -422,7 +423,7 @@ module ooo_core (
     // Keep an M-extension entry selected and its inputs stable until the
     // iterative unit has produced a result. Dispatch and result capture happen
     // together on the first ready cycle.
-    wire alu_dispatch = rs_ready && !pending_valid && !alu_busy;
+    assign alu_dispatch = rs_ready && !pending_valid && !alu_busy;
     alu shared_alu (
         .i_clk(i_clk), .i_rst(i_rst), .i_opsel(rs_dec_opsel), .i_sub(rs_dec_sub),
         .i_unsigned(rs_dec_unsigned), .i_arith(rs_dec_arith), .i_mext(rs_dec_mext), .i_advance(alu_dispatch),
