@@ -6,21 +6,13 @@
 // multiply/divide unit, and decodes the details of its own instructions from
 // the instruction word.
 //
-// It owns all F-extension state: fcsr, holding the dynamic rounding mode frm
-// (fcsr[7:5]) and the accrued exception flags fflags (fcsr[4:0] = NV DZ OF
-// UF NX). Floating-point exceptions never trap; they only set flags, which
-// stay set until software clears them through a CSR instruction.
-//
-// fcsr only changes on a rising edge where the instruction in execute
-// actually moves on to the memory stage (i_advance). An instruction can sit
-// in execute for several cycles (for example while a cache miss freezes the
-// pipeline); committing its flags or CSR write on every one of those cycles
-// would make a CSR instruction read back its own write.
+// The Phase 7 execution lane reads shared architectural fcsr state from the
+// backend and returns proposed fcsr updates with its result. The ROB applies
+// those updates only at in-order retirement.
 module fpu (
     // Global clock.
     input  wire        i_clk,
-    // Synchronous active-high reset. Clears fcsr (frm = round to nearest,
-    // ties to even; no flags set).
+    // Synchronous active-high reset for iterative execution sub-units.
     input  wire        i_rst,
     // The instruction word in the execute stage.
     input  wire [31:0] i_inst,
@@ -28,9 +20,9 @@ module fpu (
     // (decoder o_fpu): every OP-FP and fused multiply-add instruction and the
     // CSR instructions on fflags/frm/fcsr.
     input  wire        i_valid,
-    // Asserted when the instruction in execute advances to the memory stage
-    // on the next rising edge. Side effects (fcsr updates) happen only then.
+    // Pulse after a result is captured to release iterative execution state.
     input  wire        i_advance,
+    input  wire [ 7:0] i_fcsr,
     // Floating-point source operands (rs1, rs2, rs3), raw IEEE bit patterns.
     input  wire [31:0] i_frs1,
     input  wire [31:0] i_frs2,
@@ -46,6 +38,8 @@ module fpu (
     // The accrued exception flags as they will be after this instruction
     // (reported in the retire trace).
     output wire [ 4:0] o_fflags,
+    output wire        o_fcsr_write,
+    output wire [ 7:0] o_fcsr_value,
     // Asserted while a multi-cycle operation (fdiv.s/fsqrt.s) is in progress
     // and the instruction must stay in execute.
     output wire        o_busy,
@@ -57,7 +51,6 @@ module fpu (
     // ------------------------------------------------------------
     // Instruction decode and operand classification
     // ------------------------------------------------------------
-    reg [7:0] fcsr;
     wire [23:0] op;
     wire [5:0] csr_op;
     wire [2:0] rm;
@@ -94,9 +87,9 @@ module fpu (
     wire rounding_op = op[0] | op[1] | op[2] | op[3] | op[4] |
                        op[5] | op[6] | op[7] | op[8] |
                        op[18] | op[19] | op[20] | op[21];
-    assign effective_rm = (rm == 3'b111) ? fcsr[7:5] : rm;
+    assign effective_rm = (rm == 3'b111) ? i_fcsr[7:5] : rm;
     assign o_rm_trap = i_valid && rounding_op && (rm == 3'b111) &&
-                       (fcsr[7:5] >= 3'b101);
+                       (i_fcsr[7:5] >= 3'b101);
 
     // ------------------------------------------------------------
     // Multi-cycle add, multiply, and fused multiply-add datapath
@@ -207,162 +200,172 @@ module fpu (
     // ------------------------------------------------------------
     // Integer and floating-point conversion datapaths
     // ------------------------------------------------------------
-    function [36:0] convert_int_to_fp;
-        input [31:0] value;
-        input is_unsigned;
-        input [2:0] rounding_mode;
-        reg sign;
-        reg [31:0] magnitude;
-        reg found;
-        integer lead;
-        integer idx;
-        integer shift;
-        reg [23:0] significand;
-        reg [31:0] shifted_value;
-        reg guard_bit;
-        reg sticky_bit;
-        reg inexact;
-        reg increment;
-        reg [24:0] rounded;
-        reg [7:0] exponent_field;
-        begin
-            sign = !is_unsigned && value[31];
-            magnitude = sign ? (~value + 32'd1) : value;
-            found = 1'b0;
-            lead = 0;
-            for (idx = 31; idx >= 0; idx = idx - 1) begin
-                if (magnitude[idx] && !found) begin
-                    lead = idx;
-                    found = 1'b1;
-                end
-            end
-            significand = 24'b0;
-            guard_bit = 1'b0;
-            sticky_bit = 1'b0;
-            inexact = 1'b0;
-            increment = 1'b0;
-            if (found) begin
-                if (lead <= 23) begin
-                    shifted_value = magnitude;
-                    for (idx = 0; idx < 23; idx = idx + 1) begin
-                        if (idx < (23 - lead))
-                            shifted_value = shifted_value << 1;
-                    end
-                    significand = shifted_value[23:0];
-                end else begin
-                    shift = lead - 23;
-                    shifted_value = magnitude;
-                    for (idx = 0; idx < 8; idx = idx + 1) begin
-                        if (idx < shift) begin
-                            sticky_bit = sticky_bit | guard_bit;
-                            guard_bit = shifted_value[0];
-                            shifted_value = shifted_value >> 1;
-                        end
-                    end
-                    significand = shifted_value[23:0];
-                    inexact = guard_bit | sticky_bit;
-                    increment = (rounding_mode == 3'b000) ?
-                                (guard_bit && (sticky_bit || significand[0])) :
-                                (rounding_mode == 3'b010) ? (sign && inexact) :
-                                (rounding_mode == 3'b011) ? (!sign && inexact) :
-                                (rounding_mode == 3'b100) ? guard_bit : 1'b0;
-                end
-            end
-            rounded = {1'b0, significand} + increment;
-            exponent_field = lead + 8'd127 + rounded[24];
-            convert_int_to_fp = {4'b0, inexact, sign,
-                                 found ? exponent_field : 8'b0,
-                                 found ? (rounded[24] ? rounded[23:1] : rounded[22:0]) : 23'b0};
-        end
-    endfunction
+    // Integer-to-binary32 conversion. A priority chain finds the leading bit;
+    // constant-distance stages normalize or right-shift with GRS tracking.
+    wire int_conv_sign = !op[21] && i_xrs1[31];
+    wire [31:0] int_conv_magnitude = int_conv_sign ? (~i_xrs1 + 32'd1) : i_xrs1;
+    wire int_lead_valid = |int_conv_magnitude;
+    wire [5:0] int_lead = int_conv_magnitude[31] ? 6'd31 : int_conv_magnitude[30] ? 6'd30 :
+        int_conv_magnitude[29] ? 6'd29 : int_conv_magnitude[28] ? 6'd28 :
+        int_conv_magnitude[27] ? 6'd27 : int_conv_magnitude[26] ? 6'd26 :
+        int_conv_magnitude[25] ? 6'd25 : int_conv_magnitude[24] ? 6'd24 :
+        int_conv_magnitude[23] ? 6'd23 : int_conv_magnitude[22] ? 6'd22 :
+        int_conv_magnitude[21] ? 6'd21 : int_conv_magnitude[20] ? 6'd20 :
+        int_conv_magnitude[19] ? 6'd19 : int_conv_magnitude[18] ? 6'd18 :
+        int_conv_magnitude[17] ? 6'd17 : int_conv_magnitude[16] ? 6'd16 :
+        int_conv_magnitude[15] ? 6'd15 : int_conv_magnitude[14] ? 6'd14 :
+        int_conv_magnitude[13] ? 6'd13 : int_conv_magnitude[12] ? 6'd12 :
+        int_conv_magnitude[11] ? 6'd11 : int_conv_magnitude[10] ? 6'd10 :
+        int_conv_magnitude[9] ? 6'd9 : int_conv_magnitude[8] ? 6'd8 :
+        int_conv_magnitude[7] ? 6'd7 : int_conv_magnitude[6] ? 6'd6 :
+        int_conv_magnitude[5] ? 6'd5 : int_conv_magnitude[4] ? 6'd4 :
+        int_conv_magnitude[3] ? 6'd3 : int_conv_magnitude[2] ? 6'd2 :
+        int_conv_magnitude[1] ? 6'd1 : 6'd0;
+    wire [5:0] int_left_distance = 6'd23 - int_lead;
+    wire [5:0] int_right_distance = int_lead - 6'd23;
+    wire [31:0] il1 = int_left_distance[0] ? {int_conv_magnitude[30:0],1'b0} : int_conv_magnitude;
+    wire [31:0] il2 = int_left_distance[1] ? {il1[29:0],2'b0} : il1;
+    wire [31:0] il4 = int_left_distance[2] ? {il2[27:0],4'b0} : il2;
+    wire [31:0] il8 = int_left_distance[3] ? {il4[23:0],8'b0} : il4;
+    wire [31:0] il16 = int_left_distance[4] ? {il8[15:0],16'b0} : il8;
+    wire [31:0] ir1 = int_right_distance[0] ? {1'b0,int_conv_magnitude[31:1]} : int_conv_magnitude;
+    wire int_sticky1 = int_right_distance[0] & int_conv_magnitude[0];
+    wire [31:0] ir2 = int_right_distance[1] ? {2'b0,ir1[31:2]} : ir1;
+    wire int_sticky2 = int_sticky1 | (int_right_distance[1] & (|ir1[1:0]));
+    wire [31:0] ir4 = int_right_distance[2] ? {4'b0,ir2[31:4]} : ir2;
+    wire int_sticky4 = int_sticky2 | (int_right_distance[2] & (|ir2[3:0]));
+    wire [31:0] ir8 = int_right_distance[3] ? {8'b0,ir4[31:8]} : ir4;
+    wire int_sticky8 = int_sticky4 | (int_right_distance[3] & (|ir4[7:0]));
+    wire [23:0] int_sig_left = il16[23:0];
+    wire [23:0] int_sig_right = ir8[23:0];
+    wire int_guard = (int_right_distance == 6'd8) ? int_conv_magnitude[7] :
+                     (int_right_distance == 6'd7) ? int_conv_magnitude[6] :
+                     (int_right_distance == 6'd6) ? int_conv_magnitude[5] :
+                     (int_right_distance == 6'd5) ? int_conv_magnitude[4] :
+                     (int_right_distance == 6'd4) ? int_conv_magnitude[3] :
+                     (int_right_distance == 6'd3) ? int_conv_magnitude[2] :
+                     (int_right_distance == 6'd2) ? int_conv_magnitude[1] :
+                     (int_right_distance == 6'd1) ? int_conv_magnitude[0] : 1'b0;
+    wire int_sticky = (int_right_distance == 6'd8) ? (|int_conv_magnitude[6:0]) :
+                      (int_right_distance == 6'd7) ? (|int_conv_magnitude[5:0]) :
+                      (int_right_distance == 6'd6) ? (|int_conv_magnitude[4:0]) :
+                      (int_right_distance == 6'd5) ? (|int_conv_magnitude[3:0]) :
+                      (int_right_distance == 6'd4) ? (|int_conv_magnitude[2:0]) :
+                      (int_right_distance == 6'd3) ? (|int_conv_magnitude[1:0]) :
+                      (int_right_distance == 6'd2) ? int_conv_magnitude[0] : 1'b0;
+    wire int_inexact = int_guard | int_sticky;
+    wire [23:0] int_sig = (int_lead > 6'd23) ? int_sig_right : int_sig_left;
+    wire int_round_inc = (effective_rm == 3'b000) ? (int_guard & (int_sticky | int_sig[0])) :
+                         (effective_rm == 3'b010) ? (int_conv_sign & int_inexact) :
+                         (effective_rm == 3'b011) ? (!int_conv_sign & int_inexact) :
+                         (effective_rm == 3'b100) ? int_guard : 1'b0;
+    wire [24:0] int_rounded = {1'b0,int_sig} + {24'b0,int_round_inc};
+    wire [7:0] int_exponent_field = {2'b0,int_lead} + 8'd127 + {7'b0,int_rounded[24]};
+    wire [36:0] int_to_fp_conv = {4'b0, int_inexact, int_conv_sign,
+        int_lead_valid ? int_exponent_field : 8'b0,
+        int_lead_valid ? (int_rounded[24] ? int_rounded[23:1] : int_rounded[22:0]) : 23'b0};
 
-    function [36:0] convert_fp_to_int;
-        input [31:0] value;
-        input is_unsigned;
-        input [2:0] rounding_mode;
-        reg sign;
-        reg [7:0] exp_field;
-        reg [23:0] significand;
-        reg signed [10:0] exponent;
-        reg [63:0] magnitude;
-        reg [63:0] rounded_magnitude;
-        reg guard_bit;
-        reg sticky_bit;
-        reg inexact;
-        reg increment;
-        reg invalid;
-        reg [31:0] result;
-        reg [63:0] shifted_magnitude;
-        reg [23:0] shifted_significand;
-        integer shift;
-        integer idx;
-        begin
-            sign = value[31];
-            exp_field = value[30:23];
-            significand = (exp_field == 0) ? {1'b0, value[22:0]} :
-                                             {1'b1, value[22:0]};
-            exponent = (exp_field == 0) ? -11'sd126 : $signed({3'b0, exp_field}) - 11'sd127;
-            magnitude = 64'b0;
-            guard_bit = 1'b0;
-            sticky_bit = 1'b0;
-            inexact = 1'b0;
-            if (exponent > 11'sd31) begin
-                magnitude = 64'h0000000100000000;
-            end else if (exponent >= 11'sd23) begin
-                shift = exponent - 11'sd23;
-                shifted_magnitude = {40'b0, significand};
-                for (idx = 0; idx < 8; idx = idx + 1) begin
-                    if (idx < shift)
-                        shifted_magnitude = shifted_magnitude << 1;
-                end
-                magnitude = shifted_magnitude;
-            end else begin
-                shift = 23 - exponent;
-                if (shift < 24) begin
-                    shifted_significand = significand;
-                    for (idx = 0; idx < 24; idx = idx + 1) begin
-                        if (idx < shift) begin
-                            sticky_bit = sticky_bit | guard_bit;
-                            guard_bit = shifted_significand[0];
-                            shifted_significand = shifted_significand >> 1;
-                        end
-                    end
-                    magnitude = shifted_significand;
-                end else begin
-                    magnitude = 0;
-                    guard_bit = (shift == 24) ? significand[23] : 1'b0;
-                    sticky_bit = (shift == 24) ? (|significand[22:0]) : (|significand);
-                end
-                inexact = guard_bit | sticky_bit;
-            end
-            increment = (rounding_mode == 3'b000) ?
-                        (guard_bit && (sticky_bit || magnitude[0])) :
-                        (rounding_mode == 3'b010) ? (sign && inexact) :
-                        (rounding_mode == 3'b011) ? (!sign && inexact) :
-                        (rounding_mode == 3'b100) ? guard_bit : 1'b0;
-            rounded_magnitude = magnitude + increment;
-            invalid = (exp_field == 8'hff) || (exponent > 11'sd31) ||
-                      (!is_unsigned &&
-                       ((!sign && (rounded_magnitude > 64'h000000007fffffff)) ||
-                        (sign && (rounded_magnitude > 64'h0000000080000000)))) ||
-                      (is_unsigned && sign && (|value[30:0]) && (rounded_magnitude != 0)) ||
-                      (is_unsigned && !sign && (rounded_magnitude > 64'h00000000ffffffff));
-            if (invalid) begin
-                result = (exp_field == 8'hff && value[22:0] != 0) ?
-                         (is_unsigned ? 32'hffffffff : 32'h7fffffff) :
-                         is_unsigned ? (sign ? 32'b0 : 32'hffffffff) :
-                         (sign ? 32'h80000000 : 32'h7fffffff);
-            end else begin
-                result = rounded_magnitude[31:0];
-                if (!is_unsigned && sign)
-                    result = ~result + 32'd1;
-            end
-            convert_fp_to_int = {invalid, 3'b0, (inexact && !invalid), result};
-        end
-    endfunction
-
-    wire [36:0] int_to_fp_conv = convert_int_to_fp(i_xrs1, op[21], effective_rm);
-    wire [36:0] fp_to_int_conv = convert_fp_to_int(i_frs1, op[19], effective_rm);
+    // Binary32-to-integer conversion. Right-shift stages retain guard and
+    // sticky information for all rounding modes; left shifts use fixed stages.
+    wire fp_conv_sign = i_frs1[31];
+    wire [7:0] fp_conv_exp_field = i_frs1[30:23];
+    wire [23:0] fp_conv_sig = fp_conv_exp_field == 0 ? {1'b0,i_frs1[22:0]} : {1'b1,i_frs1[22:0]};
+    wire signed [10:0] fp_normal_exponent;
+    assign fp_normal_exponent[7:0] = fp_conv_exp_field;
+    assign fp_normal_exponent[10:8] = 3'b0;
+    wire signed [10:0] fp_conv_exponent = fp_conv_exp_field == 0 ? -11'sd126 :
+        fp_normal_exponent - 11'sd127;
+    wire signed [10:0] fp_left_distance_signed = fp_conv_exponent - 11'sd23;
+    wire signed [10:0] fp_right_distance_signed = 11'sd23 - fp_conv_exponent;
+    wire [5:0] fp_left_distance = fp_left_distance_signed[5:0];
+    wire [5:0] fp_right_distance = fp_right_distance_signed[5:0];
+    wire [63:0] fp_left0 = {40'b0,fp_conv_sig};
+    wire [63:0] fl1 = fp_left_distance[0] ? {fp_left0[62:0],1'b0} : fp_left0;
+    wire [63:0] fl2 = fp_left_distance[1] ? {fl1[61:0],2'b0} : fl1;
+    wire [63:0] fl4 = fp_left_distance[2] ? {fl2[59:0],4'b0} : fl2;
+    wire [63:0] fl8 = fp_left_distance[3] ? {fl4[55:0],8'b0} : fl4;
+    wire [23:0] fr1 = fp_right_distance[0] ? {1'b0,fp_conv_sig[23:1]} : fp_conv_sig;
+    wire fs1 = fp_right_distance[0] & fp_conv_sig[0];
+    wire [23:0] fr2 = fp_right_distance[1] ? {2'b0,fr1[23:2]} : fr1;
+    wire fs2 = fs1 | (fp_right_distance[1] & (|fr1[1:0]));
+    wire [23:0] fr4 = fp_right_distance[2] ? {4'b0,fr2[23:4]} : fr2;
+    wire fs4 = fs2 | (fp_right_distance[2] & (|fr2[3:0]));
+    wire [23:0] fr8 = fp_right_distance[3] ? {8'b0,fr4[23:8]} : fr4;
+    wire fs8 = fs4 | (fp_right_distance[3] & (|fr4[7:0]));
+    wire [23:0] fr16 = fp_right_distance[4] ? {16'b0,fr8[23:16]} : fr8;
+    wire fs16 = fs8 | (fp_right_distance[4] & (|fr8[15:0]));
+    wire fp_guard = (fp_right_distance_signed == 11'sd24) ? fp_conv_sig[23] :
+                     (fp_right_distance_signed == 11'sd23) ? fp_conv_sig[22] :
+                     (fp_right_distance_signed == 11'sd22) ? fp_conv_sig[21] :
+                     (fp_right_distance_signed == 11'sd21) ? fp_conv_sig[20] :
+                     (fp_right_distance_signed == 11'sd20) ? fp_conv_sig[19] :
+                     (fp_right_distance_signed == 11'sd19) ? fp_conv_sig[18] :
+                     (fp_right_distance_signed == 11'sd18) ? fp_conv_sig[17] :
+                     (fp_right_distance_signed == 11'sd17) ? fp_conv_sig[16] :
+                     (fp_right_distance_signed == 11'sd16) ? fp_conv_sig[15] :
+                     (fp_right_distance_signed == 11'sd15) ? fp_conv_sig[14] :
+                     (fp_right_distance_signed == 11'sd14) ? fp_conv_sig[13] :
+                     (fp_right_distance_signed == 11'sd13) ? fp_conv_sig[12] :
+                     (fp_right_distance_signed == 11'sd12) ? fp_conv_sig[11] :
+                     (fp_right_distance_signed == 11'sd11) ? fp_conv_sig[10] :
+                     (fp_right_distance_signed == 11'sd10) ? fp_conv_sig[9] :
+                     (fp_right_distance_signed == 11'sd9) ? fp_conv_sig[8] :
+                     (fp_right_distance_signed == 11'sd8) ? fp_conv_sig[7] :
+                     (fp_right_distance_signed == 11'sd7) ? fp_conv_sig[6] :
+                     (fp_right_distance_signed == 11'sd6) ? fp_conv_sig[5] :
+                     (fp_right_distance_signed == 11'sd5) ? fp_conv_sig[4] :
+                     (fp_right_distance_signed == 11'sd4) ? fp_conv_sig[3] :
+                     (fp_right_distance_signed == 11'sd3) ? fp_conv_sig[2] :
+                     (fp_right_distance_signed == 11'sd2) ? fp_conv_sig[1] :
+                     (fp_right_distance_signed == 11'sd1) ? fp_conv_sig[0] : 1'b0;
+    wire fp_sticky = (fp_right_distance_signed > 11'sd24) ? (|fp_conv_sig) :
+                     (fp_right_distance_signed == 11'sd24) ? (|fp_conv_sig[22:0]) :
+                     (fp_right_distance_signed == 11'sd23) ? (|fp_conv_sig[21:0]) :
+                     (fp_right_distance_signed == 11'sd22) ? (|fp_conv_sig[20:0]) :
+                     (fp_right_distance_signed == 11'sd21) ? (|fp_conv_sig[19:0]) :
+                     (fp_right_distance_signed == 11'sd20) ? (|fp_conv_sig[18:0]) :
+                     (fp_right_distance_signed == 11'sd19) ? (|fp_conv_sig[17:0]) :
+                     (fp_right_distance_signed == 11'sd18) ? (|fp_conv_sig[16:0]) :
+                     (fp_right_distance_signed == 11'sd17) ? (|fp_conv_sig[15:0]) :
+                     (fp_right_distance_signed == 11'sd16) ? (|fp_conv_sig[14:0]) :
+                     (fp_right_distance_signed == 11'sd15) ? (|fp_conv_sig[13:0]) :
+                     (fp_right_distance_signed == 11'sd14) ? (|fp_conv_sig[12:0]) :
+                     (fp_right_distance_signed == 11'sd13) ? (|fp_conv_sig[11:0]) :
+                     (fp_right_distance_signed == 11'sd12) ? (|fp_conv_sig[10:0]) :
+                     (fp_right_distance_signed == 11'sd11) ? (|fp_conv_sig[9:0]) :
+                     (fp_right_distance_signed == 11'sd10) ? (|fp_conv_sig[8:0]) :
+                     (fp_right_distance_signed == 11'sd9) ? (|fp_conv_sig[7:0]) :
+                     (fp_right_distance_signed == 11'sd8) ? (|fp_conv_sig[6:0]) :
+                     (fp_right_distance_signed == 11'sd7) ? (|fp_conv_sig[5:0]) :
+                     (fp_right_distance_signed == 11'sd6) ? (|fp_conv_sig[4:0]) :
+                     (fp_right_distance_signed == 11'sd5) ? (|fp_conv_sig[3:0]) :
+                     (fp_right_distance_signed == 11'sd4) ? (|fp_conv_sig[2:0]) :
+                     (fp_right_distance_signed == 11'sd3) ? (|fp_conv_sig[1:0]) :
+                     (fp_right_distance_signed == 11'sd2) ? (|fp_conv_sig[0:0]) :
+                     (fp_right_distance_signed == 11'sd1) ? 1'b0 : 1'b0;
+    wire [63:0] fp_magnitude = fp_conv_exponent > 11'sd31 ? 64'h0000000100000000 :
+        fp_conv_exponent >= 11'sd23 ? fl8 :
+        (fp_right_distance_signed > 11'sd0 && fp_right_distance_signed < 11'sd24) ? {40'b0,fr16} : 64'b0;
+    wire fp_inexact = (fp_conv_exponent < 11'sd23) & (fp_guard | fp_sticky);
+    wire fp_round_inc = (effective_rm == 3'b000) ? (fp_guard & (fp_sticky | fp_magnitude[0])) :
+                        (effective_rm == 3'b010) ? (fp_conv_sign & fp_inexact) :
+                        (effective_rm == 3'b011) ? (!fp_conv_sign & fp_inexact) :
+                        (effective_rm == 3'b100) ? fp_guard : 1'b0;
+    wire [63:0] fp_rounded_magnitude = fp_magnitude + {63'b0,fp_round_inc};
+    wire fp_to_int_invalid = (fp_conv_exp_field == 8'hff) || (fp_conv_exponent > 11'sd31) ||
+        (!op[19] && ((!fp_conv_sign && fp_rounded_magnitude > 64'h000000007fffffff) ||
+                     (fp_conv_sign && fp_rounded_magnitude > 64'h0000000080000000))) ||
+        (op[19] && fp_conv_sign && (|i_frs1[30:0]) && (fp_rounded_magnitude != 0)) ||
+        (op[19] && !fp_conv_sign && fp_rounded_magnitude > 64'h00000000ffffffff);
+    wire [31:0] fp_to_int_invalid_result = (fp_conv_exp_field == 8'hff && (|i_frs1[22:0])) ?
+        (op[19] ? 32'hffffffff : 32'h7fffffff) :
+        op[19] ? (fp_conv_sign ? 32'b0 : 32'hffffffff) :
+                 (fp_conv_sign ? 32'h80000000 : 32'h7fffffff);
+    wire [31:0] fp_to_int_valid_result = (!op[19] && fp_conv_sign) ?
+        (~fp_rounded_magnitude[31:0] + 32'd1) : fp_rounded_magnitude[31:0];
+    wire [36:0] fp_to_int_conv = {fp_to_int_invalid,3'b0,
+        (fp_inexact && !fp_to_int_invalid),
+        fp_to_int_invalid ? fp_to_int_invalid_result : fp_to_int_valid_result};
 
     always @(posedge i_clk) begin
         if (i_rst) begin
@@ -403,9 +406,9 @@ module fpu (
 
     // CSR reads return the old value. Register and immediate CSR forms share
     // the same update logic; immediate forms use the instruction's zimm field.
-    wire [31:0] csr_old = (csr_addr == 12'h001) ? {27'b0, fcsr[4:0]} :
-                          (csr_addr == 12'h002) ? {29'b0, fcsr[7:5]} :
-                          {24'b0, fcsr};
+    wire [31:0] csr_old = (csr_addr == 12'h001) ? {27'b0, i_fcsr[4:0]} :
+                          (csr_addr == 12'h002) ? {29'b0, i_fcsr[7:5]} :
+                          {24'b0, i_fcsr};
     wire csr_write = |csr_op;
     wire csr_imm = csr_op[3] | csr_op[4] | csr_op[5];
     wire [31:0] csr_source = csr_imm ? {27'b0, i_inst[19:15]} : i_xrs1;
@@ -413,34 +416,10 @@ module fpu (
                           (csr_op[1] | csr_op[4]) ? (csr_old | csr_source) :
                           (csr_old & ~csr_source);
 
-    // CSR writes and accrued exception flags commit only as the instruction
-    // advances, so a stalled instruction cannot apply its side effect twice.
-    always @(posedge i_clk) begin
-        if (i_rst) begin
-            fcsr <= 8'b0;
-        end else if (i_advance) begin
-            if (csr_write) begin
-                if (csr_addr == 12'h001)
-                    fcsr[4:0] <= csr_new[4:0];
-                else if (csr_addr == 12'h002)
-                    fcsr[7:5] <= csr_new[2:0];
-                else if (csr_addr == 12'h003)
-                    fcsr <= csr_new[7:0];
-            end else if (math_op) begin
-                fcsr[4:0] <= fcsr[4:0] | (math_special ? math_special_fflags : math_fflags);
-            end else if (divsqrt_op) begin
-                fcsr[4:0] <= fcsr[4:0] | (divsqrt_special ? divsqrt_special_fflags : divsqrt_fflags);
-            end else if (op[18] | op[19]) begin
-                fcsr[4:0] <= fcsr[4:0] | fp_to_int_conv[36:32];
-            end else if (op[20] | op[21]) begin
-                fcsr[4:0] <= fcsr[4:0] | int_to_fp_conv[36:32];
-            end else if (op[14] | op[15] | op[16] | op[12] | op[13]) begin
-                fcsr[4] <= fcsr[4] |
-                           ((op[14] | op[15] | op[16]) && cmp_nv) |
-                           ((op[12] | op[13]) && (rs1_mask[8] | rs2_mask[8]));
-            end
-        end
-    end
+    assign o_fcsr_write = csr_write;
+    assign o_fcsr_value = (csr_addr == 12'h001) ? {i_fcsr[7:5], csr_new[4:0]} :
+                          (csr_addr == 12'h002) ? {csr_new[2:0], i_fcsr[4:0]} :
+                          csr_new[7:0];
 
     // ------------------------------------------------------------
     // Comparisons and min/max
@@ -493,15 +472,15 @@ module fpu (
 
     wire [4:0] fflags_csr_result = (csr_write &&
                                      ((csr_addr == 12'h001) || (csr_addr == 12'h003))) ?
-                                    csr_new[4:0] : fcsr[4:0];
-    assign o_fflags = fflags_csr_result |
-                      (math_op ? (math_special ? math_special_fflags : math_fflags) : 5'b0) |
-                      (divsqrt_op ? (divsqrt_special ? divsqrt_special_fflags : divsqrt_fflags) : 5'b0) |
-                      ((op[18] | op[19]) ? fp_to_int_conv[36:32] : 5'b0) |
-                      ((op[20] | op[21]) ? int_to_fp_conv[36:32] : 5'b0) |
-                      ((op[14] | op[15] | op[16]) ? {cmp_nv, 4'b0} : 5'b0) |
-                      ((op[12] | op[13]) && (rs1_mask[8] | rs2_mask[8]) ?
-                       5'b10000 : 5'b0);
+                                    csr_new[4:0] : i_fcsr[4:0];
+    assign o_fflags = csr_write ? fflags_csr_result :
+                      (math_op ? (i_fcsr[4:0] | (math_special ? math_special_fflags : math_fflags)) :
+                      divsqrt_op ? (i_fcsr[4:0] | (divsqrt_special ? divsqrt_special_fflags : divsqrt_fflags)) :
+                      ((op[18] | op[19]) ? (i_fcsr[4:0] | fp_to_int_conv[36:32]) :
+                      ((op[20] | op[21]) ? (i_fcsr[4:0] | int_to_fp_conv[36:32]) :
+                      ((op[14] | op[15] | op[16]) ? (i_fcsr[4:0] | {cmp_nv, 4'b0}) :
+                      ((op[12] | op[13]) ? (i_fcsr[4:0] | ((rs1_mask[8] | rs2_mask[8]) ? 5'b10000 : 5'b0)) :
+                       i_fcsr[4:0])))));
 
 endmodule
 

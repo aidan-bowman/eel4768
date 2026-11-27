@@ -13,48 +13,47 @@ module fpu_divsqrt (
     output reg         o_busy,
     output reg         o_ready
 );
-    function [33:0] normalize;
-        input [31:0] value;
-        reg [23:0] sig;
-        reg signed [9:0] exp;
-        integer lead;
-        integer n;
-        integer shift_count;
-        reg found;
-        begin
-            if (value[30:23] != 0) begin
-                sig = {1'b1, value[22:0]};
-                exp = $signed({2'b0, value[30:23]}) - 10'sd127;
-            end else begin
-                sig = {1'b0, value[22:0]};
-                exp = -10'sd126;
-                lead = 0;
-                found = 1'b0;
-                for (n = 22; n >= 0; n = n - 1) begin
-                    if (value[n] && !found) begin
-                        lead = n;
-                        found = 1'b1;
-                    end
-                end
-                if (found) begin
-                    shift_count = 23 - lead;
-                    for (n = 0; n < 23; n = n + 1) begin
-                        if (n < shift_count)
-                            sig = sig << 1;
-                    end
-                    exp = exp - shift_count;
-                end
-            end
-            normalize = {exp, sig};
-        end
-    endfunction
+    // Normalize each input using an explicit leading-one priority network and
+    // a fixed-stage left shifter for subnormal fractions.
+    wire [4:0] a_lead = i_a[22] ? 5'd22 : i_a[21] ? 5'd21 : i_a[20] ? 5'd20 : i_a[19] ? 5'd19 :
+        i_a[18] ? 5'd18 : i_a[17] ? 5'd17 : i_a[16] ? 5'd16 : i_a[15] ? 5'd15 :
+        i_a[14] ? 5'd14 : i_a[13] ? 5'd13 : i_a[12] ? 5'd12 : i_a[11] ? 5'd11 :
+        i_a[10] ? 5'd10 : i_a[9] ? 5'd9 : i_a[8] ? 5'd8 : i_a[7] ? 5'd7 :
+        i_a[6] ? 5'd6 : i_a[5] ? 5'd5 : i_a[4] ? 5'd4 : i_a[3] ? 5'd3 :
+        i_a[2] ? 5'd2 : i_a[1] ? 5'd1 : 5'd0;
+    wire [4:0] a_shift = 5'd23 - a_lead;
+    wire [23:0] a_raw = {1'b0,i_a[22:0]};
+    wire [23:0] a_s1 = a_shift[0] ? {a_raw[22:0],1'b0} : a_raw;
+    wire [23:0] a_s2 = a_shift[1] ? {a_s1[21:0],2'b0} : a_s1;
+    wire [23:0] a_s4 = a_shift[2] ? {a_s2[19:0],4'b0} : a_s2;
+    wire [23:0] a_s8 = a_shift[3] ? {a_s4[15:0],8'b0} : a_s4;
+    wire [23:0] a_s16 = a_shift[4] ? {a_s8[7:0],16'b0} : a_s8;
+    wire [23:0] a_sig = i_a[30:23] != 0 ? {1'b1,i_a[22:0]} : a_s16;
+    wire signed [9:0] a_normal_exp;
+    wire signed [9:0] a_sub_shift;
+    assign a_normal_exp[7:0] = i_a[30:23]; assign a_normal_exp[9:8] = 2'b0;
+    assign a_sub_shift[4:0] = a_shift; assign a_sub_shift[9:5] = 5'b0;
+    wire signed [9:0] a_exp = i_a[30:23] != 0 ? a_normal_exp - 10'sd127 : -10'sd126 - a_sub_shift;
 
-    wire [33:0] a_normalized = normalize(i_a);
-    wire [33:0] b_normalized = normalize(i_b);
-    wire [23:0] a_sig = a_normalized[23:0];
-    wire [23:0] b_sig = b_normalized[23:0];
-    wire signed [9:0] a_exp = $signed(a_normalized[33:24]);
-    wire signed [9:0] b_exp = $signed(b_normalized[33:24]);
+    wire [4:0] b_lead = i_b[22] ? 5'd22 : i_b[21] ? 5'd21 : i_b[20] ? 5'd20 : i_b[19] ? 5'd19 :
+        i_b[18] ? 5'd18 : i_b[17] ? 5'd17 : i_b[16] ? 5'd16 : i_b[15] ? 5'd15 :
+        i_b[14] ? 5'd14 : i_b[13] ? 5'd13 : i_b[12] ? 5'd12 : i_b[11] ? 5'd11 :
+        i_b[10] ? 5'd10 : i_b[9] ? 5'd9 : i_b[8] ? 5'd8 : i_b[7] ? 5'd7 :
+        i_b[6] ? 5'd6 : i_b[5] ? 5'd5 : i_b[4] ? 5'd4 : i_b[3] ? 5'd3 :
+        i_b[2] ? 5'd2 : i_b[1] ? 5'd1 : 5'd0;
+    wire [4:0] b_shift = 5'd23 - b_lead;
+    wire [23:0] b_raw = {1'b0,i_b[22:0]};
+    wire [23:0] b_s1 = b_shift[0] ? {b_raw[22:0],1'b0} : b_raw;
+    wire [23:0] b_s2 = b_shift[1] ? {b_s1[21:0],2'b0} : b_s1;
+    wire [23:0] b_s4 = b_shift[2] ? {b_s2[19:0],4'b0} : b_s2;
+    wire [23:0] b_s8 = b_shift[3] ? {b_s4[15:0],8'b0} : b_s4;
+    wire [23:0] b_s16 = b_shift[4] ? {b_s8[7:0],16'b0} : b_s8;
+    wire [23:0] b_sig = i_b[30:23] != 0 ? {1'b1,i_b[22:0]} : b_s16;
+    wire signed [9:0] b_normal_exp;
+    wire signed [9:0] b_sub_shift;
+    assign b_normal_exp[7:0] = i_b[30:23]; assign b_normal_exp[9:8] = 2'b0;
+    assign b_sub_shift[4:0] = b_shift; assign b_sub_shift[9:5] = 5'b0;
+    wire signed [9:0] b_exp = i_b[30:23] != 0 ? b_normal_exp - 10'sd127 : -10'sd126 - b_sub_shift;
 
     reg sqrt_mode;
     reg [5:0] count;
@@ -89,7 +88,7 @@ module fpu_divsqrt (
     wire [28:0] sqrt_trial = {sqrt_root, 2'b01};
     wire sqrt_subtract = (sqrt_trial_remainder >= sqrt_trial);
     wire [55:0] sqrt_remainder_next = sqrt_subtract ?
-                                      (sqrt_trial_remainder - sqrt_trial) :
+                                      (sqrt_trial_remainder - {27'b0,sqrt_trial}) :
                                       sqrt_trial_remainder;
     wire [26:0] sqrt_root_next = {sqrt_root[25:0], sqrt_subtract};
     wire exponent_odd = saved_a_exp[0];

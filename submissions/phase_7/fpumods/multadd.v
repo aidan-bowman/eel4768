@@ -113,51 +113,70 @@ module fpu_multadd (
     wire signed [9:0] b_exp;
     wire signed [9:0] c_exp;
 
-    function [33:0] unpack_finite;
-        input [31:0] value;
-        reg [23:0] significand;
-        reg signed [9:0] exponent;
-        reg found;
-        integer lead;
-        integer bit_index;
-        integer shift_count;
-        begin
-            if (value[30:23] != 0) begin
-                significand = {1'b1, value[22:0]};
-                exponent = $signed({2'b00, value[30:23]}) - 10'sd127;
-            end else begin
-                significand = {1'b0, value[22:0]};
-                exponent = -10'sd126;
-                found = 1'b0;
-                lead = 0;
-                for (bit_index = 22; bit_index >= 0; bit_index = bit_index - 1) begin
-                    if (value[bit_index] && !found) begin
-                        lead = bit_index;
-                        found = 1'b1;
-                    end
-                end
-                if (found) begin
-                    shift_count = 23 - lead;
-                    for (bit_index = 0; bit_index < 23; bit_index = bit_index + 1) begin
-                        if (bit_index < shift_count)
-                            significand = significand << 1;
-                    end
-                    exponent = exponent - shift_count;
-                end
-            end
-            unpack_finite = {exponent, significand};
-        end
-    endfunction
+    // Normalize subnormal fractions with a fixed-stage left shifter. Explicit
+    // priority encoders keep all temporary state in wires.
+    wire [4:0] a_lead = a_reg[22] ? 5'd22 : a_reg[21] ? 5'd21 : a_reg[20] ? 5'd20 : a_reg[19] ? 5'd19 :
+        a_reg[18] ? 5'd18 : a_reg[17] ? 5'd17 : a_reg[16] ? 5'd16 : a_reg[15] ? 5'd15 :
+        a_reg[14] ? 5'd14 : a_reg[13] ? 5'd13 : a_reg[12] ? 5'd12 : a_reg[11] ? 5'd11 :
+        a_reg[10] ? 5'd10 : a_reg[9] ? 5'd9 : a_reg[8] ? 5'd8 : a_reg[7] ? 5'd7 :
+        a_reg[6] ? 5'd6 : a_reg[5] ? 5'd5 : a_reg[4] ? 5'd4 : a_reg[3] ? 5'd3 :
+        a_reg[2] ? 5'd2 : a_reg[1] ? 5'd1 : 5'd0;
+    wire [4:0] a_shift = 5'd23 - a_lead;
+    wire [23:0] a_raw_sig = {1'b0,a_reg[22:0]};
+    wire [23:0] a_s1 = a_shift[0] ? {a_raw_sig[22:0],1'b0} : a_raw_sig;
+    wire [23:0] a_s2 = a_shift[1] ? {a_s1[21:0],2'b0} : a_s1;
+    wire [23:0] a_s4 = a_shift[2] ? {a_s2[19:0],4'b0} : a_s2;
+    wire [23:0] a_s8 = a_shift[3] ? {a_s4[15:0],8'b0} : a_s4;
+    wire [23:0] a_s16 = a_shift[4] ? {a_s8[7:0],16'b0} : a_s8;
+    wire [23:0] a_norm_sig = a_reg[30:23] != 0 ? {1'b1,a_reg[22:0]} : a_s16;
+    wire signed [9:0] a_normal_exp;
+    wire signed [9:0] a_sub_shift;
+    assign a_normal_exp[7:0] = a_reg[30:23]; assign a_normal_exp[9:8] = 2'b0;
+    assign a_sub_shift[4:0] = a_shift; assign a_sub_shift[9:5] = 5'b0;
+    wire signed [9:0] a_norm_exp = a_reg[30:23] != 0 ? a_normal_exp - 10'sd127 : -10'sd126 - a_sub_shift;
 
-    wire [33:0] a_unpacked = unpack_finite(a_reg);
-    wire [33:0] b_unpacked = unpack_finite(b_reg);
-    wire [33:0] c_unpacked = unpack_finite(c_reg);
-    assign a_sig = a_unpacked[23:0];
-    assign b_sig = b_unpacked[23:0];
-    assign c_sig = c_unpacked[23:0];
-    assign a_exp = $signed(a_unpacked[33:24]);
-    assign b_exp = $signed(b_unpacked[33:24]);
-    assign c_exp = $signed(c_unpacked[33:24]);
+    wire [4:0] b_lead = b_reg[22] ? 5'd22 : b_reg[21] ? 5'd21 : b_reg[20] ? 5'd20 : b_reg[19] ? 5'd19 :
+        b_reg[18] ? 5'd18 : b_reg[17] ? 5'd17 : b_reg[16] ? 5'd16 : b_reg[15] ? 5'd15 :
+        b_reg[14] ? 5'd14 : b_reg[13] ? 5'd13 : b_reg[12] ? 5'd12 : b_reg[11] ? 5'd11 :
+        b_reg[10] ? 5'd10 : b_reg[9] ? 5'd9 : b_reg[8] ? 5'd8 : b_reg[7] ? 5'd7 :
+        b_reg[6] ? 5'd6 : b_reg[5] ? 5'd5 : b_reg[4] ? 5'd4 : b_reg[3] ? 5'd3 :
+        b_reg[2] ? 5'd2 : b_reg[1] ? 5'd1 : 5'd0;
+    wire [4:0] b_shift = 5'd23 - b_lead;
+    wire [23:0] b_raw_sig = {1'b0,b_reg[22:0]};
+    wire [23:0] b_s1 = b_shift[0] ? {b_raw_sig[22:0],1'b0} : b_raw_sig;
+    wire [23:0] b_s2 = b_shift[1] ? {b_s1[21:0],2'b0} : b_s1;
+    wire [23:0] b_s4 = b_shift[2] ? {b_s2[19:0],4'b0} : b_s2;
+    wire [23:0] b_s8 = b_shift[3] ? {b_s4[15:0],8'b0} : b_s4;
+    wire [23:0] b_s16 = b_shift[4] ? {b_s8[7:0],16'b0} : b_s8;
+    wire [23:0] b_norm_sig = b_reg[30:23] != 0 ? {1'b1,b_reg[22:0]} : b_s16;
+    wire signed [9:0] b_normal_exp;
+    wire signed [9:0] b_sub_shift;
+    assign b_normal_exp[7:0] = b_reg[30:23]; assign b_normal_exp[9:8] = 2'b0;
+    assign b_sub_shift[4:0] = b_shift; assign b_sub_shift[9:5] = 5'b0;
+    wire signed [9:0] b_norm_exp = b_reg[30:23] != 0 ? b_normal_exp - 10'sd127 : -10'sd126 - b_sub_shift;
+
+    wire [4:0] c_lead = c_reg[22] ? 5'd22 : c_reg[21] ? 5'd21 : c_reg[20] ? 5'd20 : c_reg[19] ? 5'd19 :
+        c_reg[18] ? 5'd18 : c_reg[17] ? 5'd17 : c_reg[16] ? 5'd16 : c_reg[15] ? 5'd15 :
+        c_reg[14] ? 5'd14 : c_reg[13] ? 5'd13 : c_reg[12] ? 5'd12 : c_reg[11] ? 5'd11 :
+        c_reg[10] ? 5'd10 : c_reg[9] ? 5'd9 : c_reg[8] ? 5'd8 : c_reg[7] ? 5'd7 :
+        c_reg[6] ? 5'd6 : c_reg[5] ? 5'd5 : c_reg[4] ? 5'd4 : c_reg[3] ? 5'd3 :
+        c_reg[2] ? 5'd2 : c_reg[1] ? 5'd1 : 5'd0;
+    wire [4:0] c_shift = 5'd23 - c_lead;
+    wire [23:0] c_raw_sig = {1'b0,c_reg[22:0]};
+    wire [23:0] c_s1 = c_shift[0] ? {c_raw_sig[22:0],1'b0} : c_raw_sig;
+    wire [23:0] c_s2 = c_shift[1] ? {c_s1[21:0],2'b0} : c_s1;
+    wire [23:0] c_s4 = c_shift[2] ? {c_s2[19:0],4'b0} : c_s2;
+    wire [23:0] c_s8 = c_shift[3] ? {c_s4[15:0],8'b0} : c_s4;
+    wire [23:0] c_s16 = c_shift[4] ? {c_s8[7:0],16'b0} : c_s8;
+    wire [23:0] c_norm_sig = c_reg[30:23] != 0 ? {1'b1,c_reg[22:0]} : c_s16;
+    wire signed [9:0] c_normal_exp;
+    wire signed [9:0] c_sub_shift;
+    assign c_normal_exp[7:0] = c_reg[30:23]; assign c_normal_exp[9:8] = 2'b0;
+    assign c_sub_shift[4:0] = c_shift; assign c_sub_shift[9:5] = 5'b0;
+    wire signed [9:0] c_norm_exp = c_reg[30:23] != 0 ? c_normal_exp - 10'sd127 : -10'sd126 - c_sub_shift;
+
+    assign a_sig = a_norm_sig; assign b_sig = b_norm_sig; assign c_sig = c_norm_sig;
+    assign a_exp = a_norm_exp; assign b_exp = b_norm_exp; assign c_exp = c_norm_exp;
 
     // ------------------------------------------------------------
     // Iterative multiplier
@@ -241,9 +260,9 @@ module fpu_multadd (
     assign exp_diff = product_exp - c_exp;
     assign product_is_larger = (exp_diff >= 0);
 
-    assign exp_distance = product_is_larger
-                        ? exp_diff
-                        : -exp_diff;
+    assign exp_distance = exp_diff[9]
+                        ? (~exp_diff[9:0] + 10'd1)
+                        : exp_diff[9:0];
 
     wire [26:0] smaller_initial;
     wire [26:0] sh1;
