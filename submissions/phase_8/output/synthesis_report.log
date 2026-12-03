@@ -1,0 +1,97 @@
+==============================================================================
+ Phase 9 synthesis report
+==============================================================================
+ Everything in this file is covered by the seal at the bottom. Any edit
+ invalidates it, and the grader then rejects the file.
+
+ Generated        2026-12-03 15:33:24 UTC
+ Flow             phase9-flow-2  (image ghcr.io/fdn1010/comparch-synth:2026.11)
+ Cell library     sky130_fd_sc_hd, typical corner (25 C, 1.80 V)
+ Clock            50 MHz (20 ns)
+ Cache setting    1 KB, 1-way (set by the flow)
+ Cache storage    data 8 x 1024, meta 8 x 25 bits, outside the design
+                  (the storage itself is not counted in area or power)
+
+ Area             647,169 um^2  (0.647 mm^2), 73,697 cells
+ Leakage power    0.217 uW
+
+ Program     Instructions    Cycles      IPC    Dynamic power
+ program_1          7,110    16,757   0.4243        26.621 mW
+ program_2          6,964    16,275   0.4279        26.458 mW
+ program_3          5,431    11,984   0.4532        27.060 mW
+ Overall           19,505    45,016   0.4333        26.713 mW
+
+ IPC = instructions / cycles. Overall IPC = total instructions / total cycles;
+ overall dynamic power = mean of the three programs.
+
+ Design fingerprint  995b1c4166b97290b68208a3405a3d6c74262e6e9201e14900f34b4e04b5aa83
+ Source files (SHA-256):
+   a794c6ddce392642079dc14e97f3a960658af5451bde6d9b8f23f5d271b43ccc  alu.v
+   4e26ece6410ab0cc1dd6d94ccfd78b42c4c273d790e1cfc1c595392ebba87bd5  cache/cache.v
+   7490b11f21f5187bfbe919332cb4afab113f17ed6c52e5b0335d38ae036f646e  cache/cache_controller.v
+   c6d8e36d4cb1015d42e670706c5e5e4b592899be65decc0a6b84468a0b1cecb0  cdb.v
+   f1585fbc2e772f06b002f32409a546a58dcb79227f2670daa4749fe9326e55b9  cdb_arb.v
+   ac81c6b8fa7f4177ba97d41a1dcefad6f7481f0f868208de3200e8b85fbedb3b  decode.v
+   937b98343dec702071545bc593d8b3924945421333460908dbfa96e26774ede2  decoder.v
+   1ebd68fc2273cf06b9de316870ea30736a6368bd812358fcdac7296f0ec255bb  divider.v
+   3b47a2ade43c1e87cdf8dacce2a3f5877e8963f470a79b18c49e0544e73d2054  fetch.v
+   37e1757d8ca1adac2bc12fae96e016287109ccb96e52025f9415b0f806adb282  fpu.v
+   d1f05673cf369943d8709b83739b1ad268d89fae0ed1e0f4eedba32d0dea7e47  fpumods/classify.v
+   fc97eb3e4c9b4c9c8336b9ee48ec727888690211dd455c87bf04d0bdde916155  fpumods/compare.v
+   1aa27fcb62e482fa740cac88e573a5c32ff1c683f3953dd55003248af6b6fb9f  fpumods/decoder.v
+   2b258825e69f265f0479f314551c2ff3ed09c6900221a0d9a4f0ecc520850d2d  fpumods/divsqrt.v
+   ff9382f63d9dcd26a520f58ef3a1867509b820fd0fc07825ed9b4b18914b9889  fpumods/multadd.v
+   709c0970d11d45948f9740fed688737e429c9d016e3cafa86757b5d7bdad5a8f  fpumods/rounder.v
+   88ec00b7c9b7623a0b2ddffeb6bb95806ab145f78abe5e1b973f0eba64dc379d  hart.v
+   fc903a72ce8b0634abb808256428a1ec1141d1c19bc3477721951aaf563a7c25  hazardctrl.v
+   f8dfe7dadcf8552c1efd531b146b20307320d5b6c00e219e0037970c28f039a8  imm.v
+   928f5b1f135d0d4bd84a05d75535e0742a16c04cc6f0c973fb13e6cda902d8c4  lsu.v
+   bc14e07f10b8652d2002c8725b24c104f3febb900018e154ac04c06f1b609541  multiplier.v
+   40b5497ba58f273852dde6d35f2651c0518969b962a9d00bf151ca212d337234  ooo_core.v
+   07ba0f7a152dff32a7b53b96ea5361fc626388db00092d07f924ed68cb69cbc3  rat.v
+   1409da77c954b6ac6df83968456d3d238d873095984de1bfe829ff9d83a8c591  rf.v
+   dfea91128bd2dadc60371bed2ea519433207b77b2810f6a843a330aa49f2b6df  riscv_fv.v
+   e49d1abd096da5f03b35849d2b0cc80a2e07db1af49866e94393b74730cbae7b  rob.v
+   3ad37a688ac4d85c959cffc6ade58a1abbf8773a6212f7354eb8c44b4a719a96  rs.v
+==============================================================================
+-----BEGIN SEALED RECORD-----
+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
+SEAL e35185ee0d5331688f3b2f56e865f90be28aed59faaf9e7b303e2e0b42051fda
+-----END SEALED RECORD-----
